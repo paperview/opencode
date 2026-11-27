@@ -178,26 +178,31 @@ const layer = Layer.effect(
 
         yield* watch(Session.Event.Updated, (data) =>
           Effect.gen(function* () {
-            const info = data.info
+            const info = data?.info
+            if (!info?.id) return
             yield* sync(info.id, [{ type: "session", data: structuredClone(info) as SDK.Session }])
           }),
         )
         yield* watch(MessageV2.Event.Updated, (data) =>
           Effect.gen(function* () {
-            const info = data.info
+            const info = data?.info
+            if (!info?.sessionID) return
             yield* sync(info.sessionID, [{ type: "message", data: structuredClone(info) as SDK.Message }])
             if (info.role !== "user") return
+            if (!info.model?.providerID || !info.model?.modelID) return
             const model = yield* provider.getModel(info.model.providerID, info.model.modelID)
             yield* sync(info.sessionID, [{ type: "model", data: [model] }])
           }),
         )
-        yield* watch(MessageV2.Event.PartUpdated, (data) =>
-          sync(data.part.sessionID, [{ type: "part", data: structuredClone(data.part) as SDK.Part }]),
-        )
-        yield* watch(Session.Event.Diff, (data) =>
-          sync(data.sessionID, [{ type: "session_diff", data: structuredClone(data.diff) as SDK.SnapshotFileDiff[] }]),
-        )
-        yield* watch(Session.Event.Deleted, (data) => remove(data.sessionID))
+        yield* watch(MessageV2.Event.PartUpdated, (data) => {
+          if (!data?.part?.sessionID) return Effect.void
+          return sync(data.part.sessionID, [{ type: "part", data: structuredClone(data.part) as SDK.Part }])
+        })
+        yield* watch(Session.Event.Diff, (data) => {
+          if (!data?.sessionID) return Effect.void
+          return sync(data.sessionID, [{ type: "session_diff", data: structuredClone(data.diff) as SDK.SnapshotFileDiff[] }])
+        })
+        yield* watch(Session.Event.Deleted, (data) => (data?.sessionID ? remove(data.sessionID) : Effect.void))
 
         return cache
       }),

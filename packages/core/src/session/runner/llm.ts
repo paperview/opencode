@@ -13,6 +13,7 @@ import { SessionCompaction } from "../compaction"
 import { SessionContext } from "../context"
 import { SessionEvent } from "../event"
 import { SessionPending } from "../pending"
+import { SessionToolChoice } from "../tool-choice"
 import { SessionModelRequest } from "../model-request"
 import { SessionMessage } from "../message"
 import { SessionSchema } from "../schema"
@@ -424,45 +425,47 @@ const layer = Layer.effect(
       readonly sessionID: SessionSchema.ID
       readonly force: boolean
     }) {
-      yield* runPendingCompaction(input.sessionID)
-      const hasSteer = yield* SessionPending.has(db, input.sessionID, "steer")
-      const hasQueue = hasSteer ? false : yield* SessionPending.has(db, input.sessionID, "queue")
-      if (!input.force && !hasSteer && !hasQueue) return
-      yield* failInterruptedTools(input.sessionID)
-      let promotion: SessionPending.Delivery | undefined = hasSteer ? "steer" : hasQueue ? "queue" : undefined
-      let shouldRun = input.force || hasSteer || hasQueue
-      while (shouldRun) {
-        let needsContinuation = true
-        let step = 1
-        // Repeat steps while continuation is needed. A step needs continuation only
-        // when it recorded local tool calls whose results the model has not yet seen;
-        // a provider error suppresses it. Pending steers also continue the loop so
-        // interjections are answered before the session goes idle.
-        while (needsContinuation) {
-          const result = yield* runStep(input.sessionID, promotion, step)
-          // Steer/queue promotion inside runStep has already made the pending input a visible
-          // user message by this point, so the first-user-message check below is reliable.
-          if (!titleAttempted.has(input.sessionID)) {
-            titleAttempted.add(input.sessionID)
-            forkTitle(title.generateForFirstPrompt(yield* getSession(input.sessionID)).pipe(Effect.ignore))
-          }
-          needsContinuation = result.needsContinuation
-          step = result.step + 1
-          if (needsContinuation) {
-            yield* runPendingCompaction(input.sessionID)
-            promotion = "steer"
-            continue
-          }
-          yield* runPendingCompaction(input.sessionID)
-          promotion = "steer"
-          needsContinuation = yield* SessionPending.has(db, input.sessionID, "steer")
-        }
+      return yield* Effect.gen(function* () {
         yield* runPendingCompaction(input.sessionID)
         const hasSteer = yield* SessionPending.has(db, input.sessionID, "steer")
         const hasQueue = hasSteer ? false : yield* SessionPending.has(db, input.sessionID, "queue")
-        shouldRun = hasSteer || hasQueue
-        promotion = hasSteer ? "steer" : hasQueue ? "queue" : undefined
-      }
+        if (!input.force && !hasSteer && !hasQueue) return
+        yield* failInterruptedTools(input.sessionID)
+        let promotion: SessionPending.Delivery | undefined = hasSteer ? "steer" : hasQueue ? "queue" : undefined
+        let shouldRun = input.force || hasSteer || hasQueue
+        while (shouldRun) {
+          let needsContinuation = true
+          let step = 1
+          // Repeat steps while continuation is needed. A step needs continuation only
+          // when it recorded local tool calls whose results the model has not yet seen;
+          // a provider error suppresses it. Pending steers also continue the loop so
+          // interjections are answered before the session goes idle.
+          while (needsContinuation) {
+            const result = yield* runStep(input.sessionID, promotion, step)
+            // Steer/queue promotion inside runStep has already made the pending input a visible
+            // user message by this point, so the first-user-message check below is reliable.
+            if (!titleAttempted.has(input.sessionID)) {
+              titleAttempted.add(input.sessionID)
+              forkTitle(title.generateForFirstPrompt(yield* getSession(input.sessionID)).pipe(Effect.ignore))
+            }
+            needsContinuation = result.needsContinuation
+            step = result.step + 1
+            if (needsContinuation) {
+              yield* runPendingCompaction(input.sessionID)
+              promotion = "steer"
+              continue
+            }
+            yield* runPendingCompaction(input.sessionID)
+            promotion = "steer"
+            needsContinuation = yield* SessionPending.has(db, input.sessionID, "steer")
+          }
+          yield* runPendingCompaction(input.sessionID)
+          const hasSteer = yield* SessionPending.has(db, input.sessionID, "steer")
+          const hasQueue = hasSteer ? false : yield* SessionPending.has(db, input.sessionID, "queue")
+          shouldRun = hasSteer || hasQueue
+          promotion = hasSteer ? "steer" : hasQueue ? "queue" : undefined
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => SessionToolChoice.clear(input.sessionID))))
     })
 
     return Service.of({ drain })

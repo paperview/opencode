@@ -33,6 +33,7 @@ import { makeGlobalNode } from "./effect/app-node"
 import { LocationServiceMap } from "./location-service-map"
 import { SessionEvent } from "./session/event"
 import { SessionPending } from "./session/pending"
+import { SessionToolChoice } from "./session/tool-choice"
 import { SessionGenerate } from "./session/generate"
 import { Snapshot } from "./snapshot"
 import { SessionRevert } from "./session/revert"
@@ -240,6 +241,7 @@ export interface Interface {
     metadata?: Record<string, unknown>
     delivery?: SessionPending.Delivery
     resume?: boolean
+    toolChoice?: PromptInput.ToolChoice
   }) => Effect.Effect<SessionPending.User, NotFoundError | PromptConflictError | AttachmentError>
   /** Generates text from current Session context without admitting input or mutating history. */
   readonly generate: (input: {
@@ -563,6 +565,7 @@ const layer = Layer.effect(
               !SessionPending.equivalent(admitted, { sessionID: input.sessionID, input: admittedInput })
             )
               return yield* new PromptConflictError({ sessionID: input.sessionID, messageID })
+            SessionToolChoice.set(input.sessionID, input.toolChoice)
             if (input.resume !== false) {
               if (activeShells.has(admitted.sessionID)) return admitted
               yield* execution.wake(admitted.sessionID)

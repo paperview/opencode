@@ -8,6 +8,7 @@ import { PluginHooks } from "../plugin/hooks"
 import { ToolRegistry } from "../tool/registry"
 import { SessionContext } from "./context"
 import { SessionModelHeaders } from "./model-headers"
+import { SessionToolChoice } from "./tool-choice"
 import { MAX_STEPS_PROMPT } from "./runner/max-steps"
 import PROMPT_DEFAULT from "./runner/prompt/base.txt"
 import { toLLMMessages } from "./runner/to-llm-message"
@@ -78,6 +79,12 @@ const layer = Layer.effect(
           ? [Object.assign({}, registered, { description: tool.description, inputSchema: tool.input })]
           : []
       })
+      const configuredToolChoice = SessionToolChoice.get(session.id) ?? agent.info.toolChoice
+      const toolChoice = SessionToolChoice.resolve(configuredToolChoice, {
+        step: input.step,
+        stepLimitReached,
+        hasTools: hookedTools.length > 0,
+      })
       const request = LLM.request({
         model,
         http: {
@@ -87,7 +94,7 @@ const layer = Layer.effect(
         system: contextEvent.system,
         messages: contextEvent.messages,
         tools: hookedTools,
-        toolChoice: stepLimitReached ? "none" : undefined,
+        toolChoice,
       })
       const resolveToolCall = (name: string): ToolCallResolution => {
         if (!executableTools)

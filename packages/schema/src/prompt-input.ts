@@ -18,6 +18,15 @@ export const FileAttachment = Schema.Struct({
     })),
   )
 
+export const ToolChoice = Schema.Union([
+  Schema.Literals(["auto", "required", "none"]),
+  Schema.Struct({
+    type: Schema.Literal("tool"),
+    name: Schema.String,
+  }),
+]).annotate({ identifier: "PromptInput.ToolChoice" })
+export type ToolChoice = typeof ToolChoice.Type
+
 export interface Prompt extends Schema.Schema.Type<typeof Prompt> {}
 export const Prompt = Schema.Struct({
   text: Schema.String,
