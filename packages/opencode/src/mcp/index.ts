@@ -9,6 +9,7 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import {
+  CallToolResultSchema,
   ListRootsRequestSchema,
   type LoggingMessageNotification,
   LoggingMessageNotificationSchema,
@@ -619,10 +620,19 @@ const layer = Layer.effect(
           description: def.description,
           inputSchema: (def.inputSchema ?? {}) as never,
           outputSchema: def.outputSchema as never,
-          execute: async (args) => {
-            const result = await withTimeout(
-              client.callTool({ name: def.name, arguments: args }),
-              timeout ?? DEFAULT_TIMEOUT,
+          execute: async (args, signal) => {
+            const result = await client.callTool(
+              { name: def.name, arguments: args },
+              CallToolResultSchema,
+              {
+                resetTimeoutOnProgress: true,
+                signal,
+                timeout: timeout ?? DEFAULT_TIMEOUT,
+                // The MCP SDK only sends _meta.progressToken when onprogress is set,
+                // letting the server stream notifications/progress to keep resetting
+                // the inactivity timer indefinitely while a long tool is actively working.
+                onprogress: () => {},
+              },
             )
             const content = (result.content as ReadonlyArray<{ type: string; [k: string]: unknown }>).map(
               (part) => {

@@ -40,7 +40,10 @@ export interface RuntimeToolEntry {
   readonly description?: string
   readonly inputSchema: JsonSchema.JsonSchema
   readonly outputSchema?: JsonSchema.JsonSchema
-  readonly execute: (args: Record<string, unknown>) => Promise<{
+  readonly execute: (
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<{
     readonly isError: boolean
     readonly structured?: unknown
     readonly content: ReadonlyArray<
@@ -204,7 +207,7 @@ export const layer = Layer.effectDiscard(
                       },
                     })
                     const result = yield* Effect.tryPromise({
-                      try: () => tool.execute((input ?? {}) as Record<string, unknown>),
+                      try: (signal) => tool.execute((input ?? {}) as Record<string, unknown>, signal),
                       catch: (e) =>
                         new ToolFailure({ message: e instanceof Error ? e.message : String(e) }),
                     })
