@@ -2,10 +2,10 @@ import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { AISDK } from "@opencode-ai/core/aisdk"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
-import { LLM, Message } from "@opencode-ai/ai"
+import { isContextOverflowFailure, LLM, Message, ToolResultPart } from "@opencode-ai/ai"
 import { LLMClient } from "@opencode-ai/ai/route"
 import { expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(AISDK.locationLayer)
@@ -236,5 +236,89 @@ it.effect("projects replay metadata onto AI SDK prompt parts", () =>
         ],
       },
     ])
+  }),
+)
+
+it.effect("lowers multimodal tool-result content parts to AI SDK image-data instead of raw base64 JSON", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = { languageModel: () => ({ provider: event.model.providerID }) }
+    })
+
+    const resolved = yield* aisdk.model(model("@ai-sdk/google"))
+    const prepared = yield* LLMClient.prepare<LanguageModelV3CallOptions>(
+      LLM.request({
+        model: resolved,
+        messages: [
+          Message.tool(
+            ToolResultPart.make({
+              id: "call_img",
+              name: "read",
+              result: {
+                type: "content",
+                value: [
+                  { type: "text", text: "Image read successfully" },
+                  { type: "file", uri: "data:image/png;base64,iVBORw0KGgo=", mime: "image/png" },
+                  { type: "file", uri: "data:application/pdf;base64,JVBERi0x", mime: "application/pdf", name: "doc.pdf" },
+                ],
+              },
+            }),
+          ),
+        ],
+      }),
+    )
+
+    expect(prepared.body.prompt).toEqual([
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call_img",
+            toolName: "read",
+            output: {
+              type: "content",
+              value: [
+                { type: "text", text: "Image read successfully" },
+                { type: "image-data", data: "iVBORw0KGgo=", mediaType: "image/png" },
+                { type: "file-data", data: "JVBERi0x", mediaType: "application/pdf", filename: "doc.pdf" },
+              ],
+            },
+            providerOptions: undefined,
+          },
+        ],
+      },
+    ])
+  }),
+)
+
+it.effect("classifies AI SDK context-overflow errors so automatic compaction triggers", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () => ({
+          doStream: () =>
+            Promise.reject(
+              Object.assign(
+                new Error("The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 2324744."),
+                { statusCode: 400 },
+              ),
+            ),
+        }),
+      }
+    })
+
+    const resolved = yield* aisdk.model(model("@ai-sdk/google"))
+    const prepared = yield* LLMClient.prepare<LanguageModelV3CallOptions>(
+      LLM.request({ model: resolved, prompt: "Hello" }),
+    )
+    const failure = yield* resolved.route.streamPrepared!(prepared.body).pipe(
+      Stream.runDrain,
+      Effect.flip,
+    )
+
+    expect(isContextOverflowFailure(failure)).toBe(true)
   }),
 )

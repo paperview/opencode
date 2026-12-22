@@ -12,9 +12,11 @@ import type {
   LanguageModelV3Prompt,
   LanguageModelV3StreamPart,
   LanguageModelV3ToolChoice,
+  LanguageModelV3ToolResultOutput,
   SharedV3ProviderOptions,
 } from "@ai-sdk/provider"
 import {
+  classifyProviderFailure,
   FinishReason,
   InvalidProviderOutputReason,
   LLMEvent,
@@ -23,7 +25,6 @@ import {
   ProviderID,
   ProviderMetadata,
   ToolResultValue,
-  UnknownProviderReason,
   type ContentPart,
   type LLMRequest,
   type ToolDefinition,
@@ -497,11 +498,56 @@ function toolResultPart(part: ContentPart): ToolResultContent[] {
   ]
 }
 
-function toolOutput(result: ToolResultValue) {
+function parseDataUri(uri: string): { mediaType: string; data: string } | undefined {
+  const match = /^data:([^;,]+)?(?:;[^,]*)?;base64,(.*)$/s.exec(uri)
+  if (!match) return undefined
+  return {
+    mediaType: match[1] || "application/octet-stream",
+    data: match[2] ?? "",
+  }
+}
+
+function toolOutput(result: ToolResultValue): LanguageModelV3ToolResultOutput {
   switch (result.type) {
     case "text":
-    case "error":
       return { type: "text" as const, value: messageValue(result.value) }
+    case "error":
+      return { type: "error-text" as const, value: messageValue(result.value) }
+    case "content": {
+      const parts: Extract<LanguageModelV3ToolResultOutput, { type: "content" }>["value"] = []
+      for (const item of result.value) {
+        if (item.type === "text") {
+          parts.push({ type: "text", text: item.text })
+          continue
+        }
+        const parsed = parseDataUri(item.uri)
+        if (parsed) {
+          const mediaType = item.mime || parsed.mediaType
+          if (mediaType.startsWith("image/")) {
+            parts.push({ type: "image-data", data: parsed.data, mediaType })
+          } else {
+            parts.push({
+              type: "file-data",
+              data: parsed.data,
+              mediaType,
+              ...(item.name ? { filename: item.name } : {}),
+            })
+          }
+        } else if (/^https?:\/\//i.test(item.uri)) {
+          if (item.mime.startsWith("image/")) {
+            parts.push({ type: "image-url", url: item.uri })
+          } else {
+            parts.push({ type: "file-url", url: item.uri })
+          }
+        } else {
+          parts.push({
+            type: "text",
+            text: `[Attached ${item.mime}${item.name ? `: ${item.name}` : ""}]`,
+          })
+        }
+      }
+      return { type: "content" as const, value: parts }
+    }
   }
   return { type: "json" as const, value: jsonValue(result.value) }
 }
@@ -716,10 +762,39 @@ function messageValue(input: unknown) {
 }
 
 function llmError(method: string, error: unknown) {
-  const reason =
-    error instanceof LLMError
-      ? new InvalidProviderOutputReason({ message: error.message })
-      : new UnknownProviderReason({ message: error instanceof Error ? error.message : String(error) })
+  if (error instanceof LLMError) {
+    return new LLMError({
+      module: "AISDK",
+      method,
+      reason: new InvalidProviderOutputReason({ message: error.message }),
+    })
+  }
+  const err = error && typeof error === "object" ? (error as Record<string, unknown>) : undefined
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof err?.message === "string"
+        ? err.message
+        : String(error)
+  const status =
+    typeof err?.statusCode === "number"
+      ? err.statusCode
+      : typeof err?.status === "number"
+        ? err.status
+        : undefined
+  const body =
+    typeof err?.responseBody === "string"
+      ? err.responseBody
+      : typeof err?.body === "string"
+        ? err.body
+        : undefined
+  const code = typeof err?.code === "string" ? err.code : undefined
+  const combinedMessage = body && !message.includes(body) ? `${message} (${body})` : message
+  const reason = classifyProviderFailure({
+    message: combinedMessage,
+    status,
+    code,
+  })
   return new LLMError({
     module: "AISDK",
     method,
